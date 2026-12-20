@@ -192,6 +192,42 @@ GET /comparisons/
 | `limit` | int | 100 | Max results |
 | `entity_id` | int | null | Filter by entity |
 
+### Export Preference Pairs
+
+```http
+GET /comparisons/export?format=jsonl&prompt=Which%20answer%20is%20better%3F
+```
+
+The response streams one JSON object per comparison in ascending ID order
+(`application/x-ndjson`). An empty database returns an empty body.
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `format` | string | `jsonl` | Only JSON Lines is supported |
+| `prompt` | string | `""` | Prompt shared by every pair |
+
+```json
+{"prompt":"Which answer is better?","chosen":"Paris","rejected":"Rome","chosen_id":2,"rejected_id":1,"created_at":"2026-01-02T12:30:00"}
+```
+
+`chosen` is the selected entity's description and `rejected` is the other
+entity's description. Each falls back to the entity name when the description
+is empty. If an entity has been deleted, its ID is preserved and its text is
+empty. Filter out incomplete pairs before training.
+
+Save the stream and load it with Hugging Face Datasets (an optional client library).
+
+```bash
+curl --fail --get 'http://localhost:8090/comparisons/export' \
+  --data-urlencode 'prompt=Which answer is better?' -o pairs.jsonl
+```
+
+```python
+from datasets import load_dataset
+
+pairs = load_dataset("json", data_files="pairs.jsonl", split="train")
+```
+
 ### Get Comparison
 
 ```http

@@ -2,9 +2,15 @@
 Comparison management and creation.
 """
 
+import json
+from collections.abc import Iterator
+from typing import Literal
+
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import StreamingResponse
+from sqlalchemy import func
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from .database import get_db
 from .errors import handle_database_error, handle_not_found, handle_validation_error
@@ -68,9 +74,7 @@ def list_comparisons(
         query = db.query(Comparison)
 
         if entity_id:
-            query = query.filter(
-                (Comparison.entity1_id == entity_id) | (Comparison.entity2_id == entity_id)
-            )
+            query = query.filter((Comparison.entity1_id == entity_id) | (Comparison.entity2_id == entity_id))
 
         comparisons = query.order_by(Comparison.created_at.desc()).offset(skip).limit(limit).all()
         return comparisons
@@ -78,8 +82,56 @@ def list_comparisons(
         handle_database_error(e, "list comparisons")
 
 
-# NOTE: This route MUST be defined BEFORE /comparisons/{comparison_id}
-# otherwise "next" gets interpreted as a comparison_id parameter
+def _iter_preference_pairs(db: Session, prompt: str) -> Iterator[dict]:
+    """Read both sides in batches, keeping entity IDs even after an entity is deleted."""
+    first, second = aliased(Entity), aliased(Entity)
+    rows = (
+        db.query(
+            Comparison,
+            func.coalesce(func.nullif(first.description, ""), first.name, ""),
+            func.coalesce(func.nullif(second.description, ""), second.name, ""),
+        )
+        .outerjoin(first, first.id == Comparison.entity1_id)
+        .outerjoin(second, second.id == Comparison.entity2_id)
+        .order_by(Comparison.id)
+        .yield_per(500)
+    )
+    for comparison, first_text, second_text in rows:
+        chosen_id, rejected_id = comparison.entity1_id, comparison.entity2_id
+        chosen, rejected = first_text, second_text
+        if comparison.selected_entity_id == comparison.entity2_id:
+            chosen_id, rejected_id = rejected_id, chosen_id
+            chosen, rejected = rejected, chosen
+        yield {
+            "prompt": prompt,
+            "chosen": chosen,
+            "rejected": rejected,
+            "chosen_id": chosen_id,
+            "rejected_id": rejected_id,
+            "created_at": comparison.created_at.isoformat() if comparison.created_at else None,
+        }
+
+
+def export_preference_pairs(db: Session, prompt: str = "") -> list[dict]:
+    """Return one training pair per comparison in ascending comparison ID order."""
+    return list(_iter_preference_pairs(db, prompt))
+
+
+# Register static paths before /comparisons/{comparison_id}.
+@router.get("/comparisons/export", response_class=StreamingResponse)
+def export_comparisons(
+    prompt: str = "",
+    export_format: Literal["jsonl"] = Query("jsonl", alias="format"),
+    db: Session = Depends(get_db),
+) -> StreamingResponse:
+    """Stream preference pairs as UTF-8 JSON Lines."""
+    pairs = _iter_preference_pairs(db, prompt)
+    return StreamingResponse(
+        (json.dumps(pair, ensure_ascii=False) + "\n" for pair in pairs),
+        media_type="application/x-ndjson",
+    )
+
+
 @router.get("/comparisons/next", response_model=NextComparisonResponse)
 async def get_next_comparison(db: Session = Depends(get_db)) -> dict:
     """Get next pair of entities for comparison using similarity."""

@@ -114,6 +114,22 @@ comparisons = list_comparisons(db=db, skip=0, limit=100)
 entity_comparisons = list_comparisons(db=db, entity_id=1)
 ```
 
+### Export Preference Pairs
+
+```python
+from compere.modules.comparison import export_preference_pairs
+
+pairs = export_preference_pairs(db, prompt="Which answer is better?")
+for pair in pairs:
+    print(pair["chosen"], pair["rejected"])
+```
+
+The function returns a list of dictionaries in comparison ID order. Each includes
+`prompt` (empty by default), `chosen`, `rejected`, `chosen_id`, `rejected_id` and
+`created_at`. For large datasets, use the
+[streaming JSONL endpoint](api-reference.md#export-preference-pairs) to avoid
+loading every row into memory.
+
 ## Ratings and Leaderboards
 
 ### Get Rankings
